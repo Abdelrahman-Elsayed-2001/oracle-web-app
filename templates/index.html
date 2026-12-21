@@ -1,0 +1,1636 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Oracle Item Prices Console</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body {
+            background-color: #f1f3f5;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+
+        .sticky-bar {
+            position: sticky;
+            top: 10px;
+            z-index: 1020;
+        }
+
+        .card-custom {
+            border-radius: 8px;
+            border: 1px solid #dee2e6;
+        }
+
+        .table-preview th {
+            background-color: #e9ecef;
+        }
+
+        /* Query results: keep the table compact and scroll inside the card */
+        .inspector-scroll {
+            max-height: 65vh;
+            overflow: auto;
+        }
+
+        #inspectorTable {
+            font-size: 0.8rem;
+        }
+
+        #inspectorTable thead {
+            position: sticky;
+            top: 0;
+            z-index: 2;
+        }
+
+        #inspectorTable th,
+        #inspectorTable td {
+            vertical-align: middle;
+        }
+
+        #inspectorTable td {
+            white-space: nowrap;
+        }
+
+        #inspectorTable .col-filter {
+            min-width: 2.5rem;
+            padding: 1px 4px;
+            font-size: 0.75rem;
+        }
+
+        #inspectorTable .desc-cell {
+            max-width: 160px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        /* Column resizing: drag the right edge of a header, double-click it to fit the content */
+        #inspectorTable thead tr:first-child th {
+            position: relative;
+        }
+
+        .col-resizer {
+            position: absolute;
+            top: 0;
+            right: 0;
+            width: 6px;
+            height: 100%;
+            cursor: col-resize;
+            z-index: 3;
+        }
+
+        .col-resizer:hover,
+        .col-resizer.active {
+            background-color: rgba(13, 110, 253, 0.4);
+        }
+
+        body.col-resizing {
+            cursor: col-resize;
+            user-select: none;
+        }
+
+        #inspectorTable.resized {
+            table-layout: fixed;
+        }
+
+        #inspectorTable.resized th,
+        #inspectorTable.resized td {
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        #inspectorTable.resized .desc-cell {
+            max-width: none;
+        }
+    </style>
+</head>
+
+<body class="p-3">
+
+    <nav class="navbar navbar-expand-lg navbar-dark bg-dark mb-4" style="border-radius: 8px;">
+        <div class="container-fluid">
+            <a class="navbar-brand" href="/">Oracle Item Prices <span class="fs-6 fw-normal text-info ms-2">({{ dsn
+                    }})</span></a>
+            <div class="d-flex align-items-center">
+                <span class="text-light me-3">Welcome, {{ session['username'] }}</span>
+                <a href="/settings" class="btn btn-sm btn-outline-light me-2">Settings</a>
+                <a href="/logout" class="btn btn-sm btn-danger">Logout</a>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container" style="max-width: max(70%, 1300px);">
+
+        <!-- Sticky Control / Transaction Bar -->
+        <div class="sticky-bar mb-4">
+            <div class="card card-custom shadow-sm bg-dark text-white p-3">
+                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <div>
+                        <h6 class="mb-0 text-uppercase fw-bold text-warning">Transaction Control</h6>
+                        <small class="text-secondary">Changes remain uncommitted in your session until you
+                            Commit</small>
+                    </div>
+                    <div class="d-flex gap-2 align-items-center">
+                        <select id="globalMode" class="form-select form-select-sm border-secondary me-3"
+                            style="width: auto; background-color: rgb(255, 0, 221); color: black;"
+                            onchange="handleModeChange()">
+                            <option style="background-color: rgb(241, 104, 104);" value="cash">
+                                Mode: CASH
+                            </option>
+                            <option style="background-color: rgb(241, 104, 104);" value="customer">
+                                Mode: CUSTOMER
+                            </option>
+                        </select>
+                        <button class="btn btn-success fw-bold px-4"
+                            onclick="handleTransaction('/api/commit')">COMMIT</button>
+                        <button class="btn btn-danger fw-bold px-4"
+                            onclick="handleTransaction('/api/rollback')">ROLLBACK</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Alert Box -->
+        <div id="statusAlert" class="alert d-none shadow-sm" role="alert"></div>
+
+        <!-- Tabs Navigation -->
+        <ul class="nav nav-pills mb-3" id="mainTab" role="tablist">
+            <li class="nav-item">
+                <button class="nav-link active fw-bold" id="edit-tab" data-bs-toggle="pill" data-bs-target="#tab-edit"
+                    type="button">1. Edit Existing Record</button>
+            </li>
+            <li class="nav-item">
+                <button class="nav-link fw-bold" id="insert-tab" data-bs-toggle="pill" data-bs-target="#tab-insert"
+                    type="button">2. Insert New Record</button>
+            </li>
+            <li class="nav-item">
+                <button class="nav-link fw-bold" id="query-tab" data-bs-toggle="pill" data-bs-target="#tab-query"
+                    type="button">3. Query Record</button>
+            </li>
+            <li class="nav-item">
+                <button class="nav-link fw-bold text-warning" id="pending-tab" data-bs-toggle="pill"
+                    data-bs-target="#tab-pending" type="button" onclick="fetchPendingChanges()">4. Pending
+                    Changes</button>
+            </li>
+        </ul>
+
+        <div class="tab-content" id="mainTabContent">
+
+            <!-- Tab 1: Edit Record -->
+            <div class="tab-pane fade show active" id="tab-edit" role="tabpanel">
+                <div class="card card-custom p-4 bg-white shadow-sm mb-4">
+                    <div class="border-bottom pb-2 mb-3">
+                        <h5 class="text-primary mb-1">Edit Record</h5>
+                        <small class="text-muted">Type an Item ID number and tab away (or change Facility/Organization) to
+                            auto-load current DB values.</small>
+                    </div>
+
+                    <form id="editForm">
+                        <div class="row g-3">
+                            <div class="col-md-4 customer-only" style="display: none;">
+                                <label class="form-label fw-bold text-danger">Customer Code *</label>
+                                <input type="number" id="e_customer" class="form-control border-primary"
+                                    placeholder="Customer Code" oninput="handleItemInput(this, 'edit')"
+                                    onchange="autoFetchEditData()">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold text-danger">Item ID (Search & Key) *</label>
+                                <input type="number" id="e_item" class="form-control border-primary"
+                                    placeholder="Enter Item ID" oninput="handleItemInput(this, 'edit')"
+                                    onchange="autoFetchEditData()">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold">Facility ID *</label>
+                                <input type="number" id="e_facility" class="form-control" value="2"
+                                    onchange="autoFetchEditData()">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold">Organization ID *</label>
+                                <input type="number" id="e_org" class="form-control" value="1"
+                                    onchange="autoFetchEditData()">
+                            </div>
+                            <div class="col-md-4 customer-only" style="display: none;">
+                                <label class="form-label fw-bold">Price List ID</label>
+                                <input type="number" id="e_price_list" class="form-control" value="0">
+                            </div>
+
+                            <div class="col-12">
+                                <hr class="my-1">
+                            </div>
+
+                            <div class="col-12" id="e_record_selector_container" style="display: none;">
+                                <label class="form-label fw-bold text-warning">Select Record to Edit (Multiple found)
+                                    *</label>
+                                <select id="e_record_selector" class="form-select border-warning"
+                                    onchange="loadSelectedRecord()"></select>
+                                <hr class="my-3">
+                            </div>
+
+                            <input type="hidden" id="e_original_start">
+
+                            <div class="col-md-4">
+                                <label class="form-label">Price</label>
+                                <input type="number" step="0.01" id="e_price" class="form-control">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Applies Start</label>
+                                <input type="date" id="e_start" class="form-control">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Applies End</label>
+                                <input type="date" id="e_end" class="form-control">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Status</label>
+                                <input type="text" id="e_status" class="form-control" maxlength="1">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Notes ID</label>
+                                <input type="number" id="e_notes" class="form-control">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Amend By User</label>
+                                <input type="number" id="e_user" class="form-control" value="1">
+                            </div>
+                        </div>
+
+                        <div class="mt-4 d-flex gap-2">
+                            <button type="button" class="btn btn-primary px-4" onclick="submitEdit()">Execute
+                                Update</button>
+                            <button type="button" class="btn btn-outline-secondary" onclick="autoFetchEditData()">Reload
+                                DB Data</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Tab 2: Insert Record -->
+            <div class="tab-pane fade" id="tab-insert" role="tabpanel">
+                <div class="card card-custom p-4 bg-white shadow-sm mb-4">
+                    <div class="border-bottom pb-2 mb-3">
+                        <h5 class="text-success mb-1">Insert New Record</h5>
+                        <small class="text-muted">Fill in all mandatory parameters before executing insertion.</small>
+                    </div>
+
+                    <form id="insertForm" onreset="hidePriceChain()">
+                        <div class="row g-3">
+                            <div class="col-md-4 customer-only" style="display: none;">
+                                <label class="form-label fw-bold">Customer Code *</label>
+                                <input type="number" id="i_customer" class="form-control"
+                                    oninput="handleItemInput(this, 'insert')" onchange="checkPriceChain()">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold">Item ID *</label>
+                                <input type="number" id="i_item" class="form-control"
+                                    oninput="handleItemInput(this, 'insert')" onchange="checkPriceChain()" required>
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold">Facility ID *</label>
+                                <input type="number" id="i_facility" class="form-control" value="2" required
+                                    onchange="checkPriceChain()">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold">Organization ID *</label>
+                                <input type="number" id="i_org" class="form-control" value="1" required
+                                    onchange="checkPriceChain()">
+                            </div>
+                            <div class="col-md-4 customer-only" style="display: none;">
+                                <label class="form-label fw-bold">Price List ID</label>
+                                <input type="number" id="i_price_list" class="form-control" value="0">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold">Price *</label>
+                                <input type="number" step="0.01" id="i_price" class="form-control" required>
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold">Applies Start *</label>
+                                <input type="date" id="i_start" class="form-control" required
+                                    onchange="validatePriceChain()">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Applies End</label>
+                                <input type="date" id="i_end" class="form-control">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold">Status *</label>
+                                <input type="text" id="i_status" class="form-control" maxlength="1" value="U" required>
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Notes ID</label>
+                                <input type="number" id="i_notes" class="form-control">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label">Amend By User</label>
+                                <input type="number" id="i_user" class="form-control" value="1">
+                            </div>
+                            <div class="col-12" id="i_chain_container" style="display: none;">
+                                <div class="border border-warning rounded p-2 bg-warning-subtle">
+                                    <div class="form-check mb-1">
+                                        <input class="form-check-input" type="checkbox" id="i_price_chain"
+                                            onchange="validatePriceChain()">
+                                        <label class="form-check-label fw-bold" for="i_price_chain">Price chain</label>
+                                    </div>
+                                    <small class="text-muted d-block" id="i_chain_info"></small>
+                                    <small class="text-danger d-block fw-bold" id="i_chain_warning"></small>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mt-4">
+                            <button type="button" class="btn btn-success px-4" onclick="submitInsert()">Execute
+                                Insert</button>
+                            <button type="reset" class="btn btn-outline-secondary ms-2">Reset Fields</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
+            <!-- Tab 3: Query Record -->
+            <div class="tab-pane fade" id="tab-query" role="tabpanel">
+                <div class="card card-custom p-4 bg-white shadow-sm mb-4">
+                    <div class="border-bottom pb-2 mb-3">
+                        <h5 class="text-info mb-1">Query Record</h5>
+                        <small class="text-muted">Search for a record without modification. Fill Item ID and/or any of
+                            Description, Product Code, Legacy Code (partial match).</small>
+                    </div>
+
+                    <form id="queryForm">
+                        <div class="row g-3">
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold text-info">Query Mode *</label>
+                                <select id="q_query_mode" class="form-select border-info"
+                                    onchange="handleQueryModeChange()">
+                                    <option value="cash">Cash Only (ITEM_PRICES)</option>
+                                    <option value="customer">Customer Only (CUSTOMER_ITEM_PRICES)</option>
+                                    <option value="both">Both (Combined)</option>
+                                </select>
+                            </div>
+                            <div class="col-md-4 q-customer-only" style="display: none;">
+                                <label class="form-label fw-bold text-info">Customer Code</label>
+                                <input type="text" id="q_customer" class="form-control border-info"
+                                    placeholder="Optional">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold text-info">Item ID</label>
+                                <input type="text" id="q_item" class="form-control border-info" placeholder="e.g. 1,2,3"
+                                    oninput="handleItemInput(this, 'query')" onkeydown="handleQueryEnter(event)">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold text-info">Description (EN / AR)</label>
+                                <input type="text" id="q_description" class="form-control border-info"
+                                    placeholder="Part of English or Arabic name" dir="auto"
+                                    onkeydown="handleQueryEnter(event)">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold text-info">Product Code</label>
+                                <input type="text" id="q_product_code" class="form-control border-info"
+                                    placeholder="Product Code" onkeydown="handleQueryEnter(event)">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold text-info">Legacy Code</label>
+                                <input type="text" id="q_legacy_code" class="form-control border-info"
+                                    placeholder="Legacy Code" onkeydown="handleQueryEnter(event)">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold">Facility ID *</label>
+                                <input type="number" id="q_facility" class="form-control" value="2">
+                            </div>
+                            <div class="col-md-4">
+                                <label class="form-label fw-bold">Organization ID *</label>
+                                <input type="number" id="q_org" class="form-control" value="1">
+                            </div>
+                        </div>
+                        <div class="mt-4">
+                            <button type="button" class="btn btn-info px-4 text-white"
+                                onclick="submitQuery()">Search</button>
+                        </div>
+                    </form>
+                </div>
+
+                <!-- Live Record Inspection Box -->
+                <div class="card card-custom p-4 bg-white shadow-sm mb-4">
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h6 class="mb-0 fw-bold text-secondary text-uppercase">Live Session State Inspector</h6>
+                        <div class="d-flex align-items-center">
+                            <div class="dropdown me-2">
+                                <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button"
+                                    data-bs-toggle="dropdown" data-bs-auto-close="outside" id="columnsMenuButton">
+                                    Columns
+                                </button>
+                                <div class="dropdown-menu dropdown-menu-end p-2 small" style="min-width: 340px;">
+                                    <div id="columnsMenuList" style="columns: 2; column-gap: 1rem;"></div>
+                                    <hr class="my-2">
+                                    <button type="button" class="btn btn-sm btn-link p-0"
+                                        onclick="showAllInspectorColumns()">Show all</button>
+                                    <button type="button" class="btn btn-sm btn-link p-0 ms-3"
+                                        onclick="resetInspectorColumnWidths()">Reset widths</button>
+                                </div>
+                            </div>
+                            <button class="btn btn-sm btn-outline-success me-2" onclick="exportInspectorCSV()">Export
+                                CSV</button>
+                            <button class="btn btn-sm btn-outline-primary" onclick="inspectCurrent()">Re-query &
+                                Preview</button>
+                        </div>
+                    </div>
+                    <div class="d-flex flex-wrap align-items-center gap-1 mb-1 small">
+                        <span class="fw-bold text-secondary me-1">Sort by:</span>
+                        <span id="sortChips" class="d-flex flex-wrap gap-1"></span>
+                        <select id="sortAddSelect" class="form-select form-select-sm py-0" style="width: auto;"
+                            onchange="addSortKey(this.value)"></select>
+                        <button type="button" class="btn btn-sm btn-link py-0" onclick="resetInspectorSort()">Reset to
+                            default</button>
+                    </div>
+                    <div class="small text-muted mb-2">Filter tips: <code>-</code> empty cells only,
+                        <code>!-</code> non-empty only, <code>a|b</code> either value (e.g. <code>-|2026</code>).
+                    </div>
+                    <div class="table-responsive inspector-scroll">
+                        <table class="table table-bordered table-sm mb-0 table-preview text-center table-hover"
+                            id="inspectorTable">
+                            <thead style="cursor: pointer;">
+                                <tr>
+                                    <th style="cursor: default;">Action</th>
+                                    <th onclick="sortInspector('mode_type')">Mode <span id="sort_mode_type"></span></th>
+                                    <th onclick="sortInspector('customer_code')">Customer Code <span
+                                            id="sort_customer_code"></span></th>
+                                    <th onclick="sortInspector('item_id')">Item ID <span id="sort_item_id"></span></th>
+                                    <th onclick="sortInspector('product_code')">Product Code <span
+                                            id="sort_product_code"></span></th>
+                                    <th onclick="sortInspector('legacy_code')">Legacy Code <span
+                                            id="sort_legacy_code"></span></th>
+                                    <th onclick="sortInspector('description_en')">Description (EN) <span
+                                            id="sort_description_en"></span></th>
+                                    <th onclick="sortInspector('description_ar')">Description (AR) <span
+                                            id="sort_description_ar"></span></th>
+                                    <th onclick="sortInspector('facility_id')">Facility <span
+                                            id="sort_facility_id"></span></th>
+                                    <th onclick="sortInspector('org_id')">Organization <span
+                                            id="sort_org_id"></span></th>
+                                    <th onclick="sortInspector('price_list_id')">Price List ID <span
+                                            id="sort_price_list_id"></span></th>
+                                    <th onclick="sortInspector('price')">Price <span id="sort_price"></span></th>
+                                    <th onclick="sortInspector('applies_start')">Start Date <span
+                                            id="sort_applies_start"></span></th>
+                                    <th onclick="sortInspector('applies_end')">End Date <span
+                                            id="sort_applies_end"></span></th>
+                                    <th onclick="sortInspector('status')">Status <span id="sort_status"></span></th>
+                                    <th onclick="sortInspector('notes_id')">Notes ID <span id="sort_notes_id"></span>
+                                    </th>
+                                    <th onclick="sortInspector('amend_by_user')">Amend User <span
+                                            id="sort_amend_by_user"></span></th>
+                                </tr>
+                                <tr class="bg-light">
+                                    <th></th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="mode_type" placeholder="..." oninput="renderInspectorTable()">
+                                    </th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="customer_code" placeholder="..."
+                                            oninput="renderInspectorTable()"></th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="item_id" placeholder="..." oninput="renderInspectorTable()"></th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="product_code" placeholder="..." oninput="renderInspectorTable()">
+                                    </th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="legacy_code" placeholder="..." oninput="renderInspectorTable()">
+                                    </th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="description_en" placeholder="..." oninput="renderInspectorTable()">
+                                    </th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="description_ar" placeholder="..." dir="auto"
+                                            oninput="renderInspectorTable()">
+                                    </th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="facility_id" placeholder="..." oninput="renderInspectorTable()">
+                                    </th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="org_id" placeholder="..." oninput="renderInspectorTable()">
+                                    </th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="price_list_id" placeholder="..." oninput="renderInspectorTable()">
+                                    </th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="price" placeholder="..." oninput="renderInspectorTable()"></th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="applies_start" placeholder="..." oninput="renderInspectorTable()">
+                                    </th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="applies_end" placeholder="..." oninput="renderInspectorTable()">
+                                    </th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="status" placeholder="..." oninput="renderInspectorTable()"></th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="notes_id" placeholder="..." oninput="renderInspectorTable()"></th>
+                                    <th><input type="text" size="1" class="form-control form-control-sm col-filter"
+                                            data-col="amend_by_user" placeholder="..." oninput="renderInspectorTable()">
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody id="previewTableBody">
+                                <tr>
+                                    <td colspan="17" class="text-muted">No query executed yet.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- Tab 4: Pending Changes -->
+            <div class="tab-pane fade" id="tab-pending" role="tabpanel">
+                <div class="card card-custom p-4 bg-white shadow-sm mb-4 border-warning">
+                    <div class="d-flex justify-content-between align-items-center mb-3 border-bottom pb-2">
+                        <div>
+                            <h5 class="text-warning mb-1">Pending Changes</h5>
+                            <small class="text-muted">Review all uncommitted modifications across your session.</small>
+                        </div>
+                        <button class="btn btn-sm btn-outline-secondary" onclick="fetchPendingChanges()">Refresh
+                            List</button>
+                    </div>
+
+                    <div class="table-responsive">
+                        <table class="table table-bordered table-sm mb-0 text-center">
+                            <thead class="table-dark">
+                                <tr>
+                                    <th>State</th>
+                                    <th>Mode</th>
+                                    <th>Customer Code</th>
+                                    <th>Item ID</th>
+                                    <th>Facility</th>
+                                    <th>Organization</th>
+                                    <th>Price List ID</th>
+                                    <th>Price</th>
+                                    <th>Start Date</th>
+                                    <th>End Date</th>
+                                    <th>Status</th>
+                                    <th>Notes ID</th>
+                                    <th>Amend User</th>
+                                </tr>
+                            </thead>
+                            <tbody id="pendingTableBody">
+                                <tr>
+                                    <td colspan="10" class="text-muted">Loading pending changes...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+
+
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            document.querySelectorAll('button[data-bs-toggle="pill"]').forEach(tabEl => {
+                tabEl.addEventListener('click', async (e) => {
+                    try {
+                        const res = await fetch('/api/check_session');
+                        if (res.redirected && res.url.includes('/login')) {
+                            window.location.href = '/login';
+                        } else if (res.status === 401) {
+                            window.location.href = '/login';
+                        }
+                    } catch (err) {
+                        console.error("Session check failed", err);
+                    }
+                });
+            });
+        });
+
+        function applyModeVisibility(mode) {
+            const customerElements = document.querySelectorAll('.customer-only');
+            if (mode === 'customer') {
+                customerElements.forEach(el => el.style.display = 'block');
+            } else {
+                customerElements.forEach(el => el.style.display = 'none');
+            }
+        }
+
+        function handleModeChange() {
+            applyModeVisibility(document.getElementById("globalMode").value);
+            clearForm('all');
+        }
+
+        function handleQueryModeChange() {
+            const mode = document.getElementById("q_query_mode").value;
+            const customerElements = document.querySelectorAll('.q-customer-only');
+            if (mode === 'customer' || mode === 'both') {
+                customerElements.forEach(el => el.style.display = 'block');
+            } else {
+                customerElements.forEach(el => el.style.display = 'none');
+                document.getElementById("q_customer").value = "";
+            }
+        }
+
+        let lastFetchedData = null;
+
+        function showAlert(message, isSuccess) {
+            const alertBox = document.getElementById("statusAlert");
+            alertBox.className = `alert ${isSuccess ? 'alert-success' : 'alert-danger'} shadow-sm`;
+            alertBox.textContent = message;
+            alertBox.classList.remove("d-none");
+        }
+
+        function handleItemInput(element, formType) {
+            if (element.value === "") {
+                clearForm(formType);
+            }
+        }
+
+        function clearForm(formType) {
+            if (formType === 'edit') {
+                document.getElementById("e_customer").value = "";
+                document.getElementById("e_price_list").value = "0";
+                document.getElementById("e_price").value = "";
+                document.getElementById("e_start").value = "";
+                document.getElementById("e_end").value = "";
+                document.getElementById("e_status").value = "";
+                document.getElementById("e_notes").value = "";
+                document.getElementById("e_user").value = "1";
+                hideSelector()
+            } else if (formType === 'all') {
+                document.getElementById("e_customer").value = "";
+                document.getElementById("e_price_list").value = "0";
+                document.getElementById("e_price").value = "";
+                document.getElementById("e_start").value = "";
+                document.getElementById("e_end").value = "";
+                document.getElementById("e_status").value = "";
+                document.getElementById("e_notes").value = "";
+                document.getElementById("e_user").value = "1";
+                document.getElementById("e_item").value = "";
+                document.getElementById("i_customer").value = "";
+                document.getElementById("i_price_list").value = "0";
+                document.getElementById("i_price").value = "";
+                document.getElementById("i_start").value = "";
+                document.getElementById("i_end").value = "";
+                document.getElementById("i_status").value = "U";
+                document.getElementById("i_notes").value = "";
+                document.getElementById("i_user").value = "1";
+                document.getElementById("i_item").value = "";
+                document.getElementById("q_item").value = "";
+                document.getElementById("q_description").value = "";
+                document.getElementById("q_product_code").value = "";
+                document.getElementById("q_legacy_code").value = "";
+                document.getElementById("q_customer").value = "";
+                hidePriceChain();
+                hideSelector()
+            } else if (formType === 'insert') {
+                hidePriceChain();
+            }
+
+            lastFetchedData = null;
+            document.getElementById("previewTableBody").innerHTML = `<tr><td colspan="17" class="text-muted">Data cleared.</td></tr>`;
+        }
+
+        let lastFetchedDataList = [];
+
+        async function autoFetchEditData() {
+            const item_id = document.getElementById("e_item").value;
+            const facility = document.getElementById("e_facility").value;
+            const org = document.getElementById("e_org").value;
+            const mode = document.getElementById("globalMode").value;
+            const customer = document.getElementById("e_customer").value;
+
+            if (!item_id) {
+                clearForm('edit');
+                return;
+            }
+            if (mode === 'customer' && !customer) {
+                return; // Wait for customer to be entered
+            }
+
+            try {
+                const res = await fetch(`/api/fetch?mode=${mode}&customer_code=${customer}&item_id=${item_id}&facility_id=${facility}&org_id=${org}`);
+                const result = await res.json();
+
+                if (result.success && result.data.length > 0) {
+                    lastFetchedDataList = result.data;
+                    const selectorContainer = document.getElementById("e_record_selector_container");
+                    const selector = document.getElementById("e_record_selector");
+
+                    if (result.data.length > 1) {
+                        selectorContainer.style.display = "block";
+                        selector.innerHTML = "";
+                        result.data.forEach((record, index) => {
+                            const opt = document.createElement("option");
+                            opt.value = index;
+                            opt.textContent = `Start: ${record.applies_start || '-'} | End: ${record.applies_end || '-'} | Price: ${record.price}`;
+                            selector.appendChild(opt);
+                        });
+                        loadSelectedRecord();
+                    } else {
+                        selectorContainer.style.display = "none";
+                        loadRecordToForm(result.data[0]);
+                    }
+                } else {
+                    showAlert(result.message, false);
+                    lastFetchedDataList = [];
+                    document.getElementById("e_record_selector_container").style.display = "none";
+                    document.getElementById("previewTableBody").innerHTML = `<tr><td colspan="17" class="text-danger">${result.message}</td></tr>`;
+                }
+            } catch (err) {
+                showAlert("Error connecting to server while fetching record.", false);
+            }
+        }
+
+        function hideSelector() {
+            document.getElementById("e_record_selector_container").style.display = "none";
+        }
+
+        function loadSelectedRecord() {
+            const index = document.getElementById("e_record_selector").value;
+            if (lastFetchedDataList[index]) {
+                loadRecordToForm(lastFetchedDataList[index]);
+            }
+        }
+
+        function loadRecordToForm(data) {
+            lastFetchedData = Object.assign({}, data);
+            document.getElementById("e_original_start").value = data.applies_start || "";
+            document.getElementById("e_price").value = data.price;
+            document.getElementById("e_start").value = data.applies_start || "";
+            document.getElementById("e_end").value = data.applies_end || "";
+            document.getElementById("e_status").value = data.status;
+            document.getElementById("e_notes").value = data.notes_id || "";
+            document.getElementById("e_user").value = data.amend_by_user || "";
+            if (data.price_list_id !== undefined) {
+                document.getElementById("e_price_list").value = data.price_list_id || "0";
+            }
+            showAlert(`Record for Item ID ${data.item_id} loaded into Edit form.`, true);
+
+            // For inspector
+            if (!data.mode_type) data.mode_type = document.getElementById("globalMode").value.toUpperCase();
+            if (data.mode_type === 'CASH') data.customer_code = '-';
+
+            inspectorDataList = [data];
+            renderInspectorTable();
+        }
+
+        function handleQueryEnter(event) {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                submitQuery();
+            }
+        }
+
+        function hasQueryCriteria() {
+            return ["q_item", "q_description", "q_product_code", "q_legacy_code"]
+                .some(id => document.getElementById(id).value.trim() !== "");
+        }
+
+        async function submitQuery() {
+            if (!hasQueryCriteria()) {
+                showAlert("Enter Item ID, Description, Product Code, or Legacy Code to search.", false);
+                return;
+            }
+
+            const params = new URLSearchParams({
+                query_mode: document.getElementById("q_query_mode").value,
+                customer_code: document.getElementById("q_customer").value,
+                item_id: document.getElementById("q_item").value.trim(),
+                description: document.getElementById("q_description").value.trim(),
+                product_code: document.getElementById("q_product_code").value.trim(),
+                legacy_code: document.getElementById("q_legacy_code").value.trim(),
+                facility_id: document.getElementById("q_facility").value,
+                org_id: document.getElementById("q_org").value
+            });
+
+            try {
+                const res = await fetch(`/api/query_multiple?${params}`);
+                const result = await res.json();
+
+                if (result.success) {
+                    lastFetchedData = null; // Can't edit multiple at once via this form
+                    const noPriceCount = result.data.filter(r => r.mode_type === 'NONE').length;
+                    let message = `Query successful. Found ${result.data.length} records.`;
+                    if (noPriceCount) message += ` ${noPriceCount} item(s) have no price yet (Mode NONE).`;
+                    if (result.none_truncated) message += ` Only the first ${result.none_limit} items without price are shown, narrow the search to see the rest.`;
+                    showAlert(message, true);
+                    inspectorDataList = result.data;
+                    renderInspectorTable();
+                } else {
+                    showAlert(result.message, false);
+                    lastFetchedData = null;
+                    inspectorDataList = [];
+                    document.getElementById("previewTableBody").innerHTML = `<tr><td colspan="17" class="text-danger">${result.message}</td></tr>`;
+                }
+            } catch (err) {
+                showAlert("Error executing query.", false);
+            }
+        }
+
+        function showTab(tabId) {
+            bootstrap.Tab.getOrCreateInstance(document.getElementById(tabId)).show();
+            window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+
+        // Open a Query Record row in the Edit tab (or Insert tab when the item has no price yet)
+        async function openQueryRow(index) {
+            const row = inspectorDataList[index];
+            if (!row) return;
+            const queryResults = inspectorDataList;
+
+            const isCustomer = row.mode_type === 'CUSTOMER'
+                || (row.mode_type === 'NONE' && document.getElementById("q_query_mode").value === 'customer');
+            const mode = isCustomer ? 'customer' : 'cash';
+            document.getElementById("globalMode").value = mode;
+            applyModeVisibility(mode);
+
+            if (row.mode_type === 'NONE') {
+                document.getElementById("i_customer").value = isCustomer ? document.getElementById("q_customer").value : "";
+                document.getElementById("i_item").value = row.item_id;
+                document.getElementById("i_facility").value = row.facility_id;
+                document.getElementById("i_org").value = row.org_id;
+                showTab("insert-tab");
+                showAlert(`Item ID ${row.item_id} has no price yet. Fill in the price details to insert it.`, true);
+                checkPriceChain();
+                return;
+            }
+
+            document.getElementById("e_customer").value = isCustomer ? row.customer_code : "";
+            document.getElementById("e_item").value = row.item_id;
+            document.getElementById("e_facility").value = row.facility_id;
+            document.getElementById("e_org").value = row.org_id;
+            showTab("edit-tab");
+
+            await autoFetchEditData();
+            const match = lastFetchedDataList.findIndex(r => (r.applies_start || '') === (row.applies_start || ''));
+            if (match >= 0 && lastFetchedDataList.length > 1) {
+                document.getElementById("e_record_selector").value = match;
+                loadSelectedRecord();
+            }
+
+            // Keep the query results in the inspector for when the user goes back to the Query tab
+            inspectorDataList = queryResults;
+            renderInspectorTable();
+        }
+
+        async function submitEdit() {
+            const payload = {
+                mode: document.getElementById("globalMode").value,
+                customer_code: document.getElementById("e_customer").value,
+                price_list_id: document.getElementById("e_price_list").value,
+                item_id: document.getElementById("e_item").value,
+                facility_id: document.getElementById("e_facility").value,
+                org_id: document.getElementById("e_org").value,
+                price: document.getElementById("e_price").value,
+                applies_start: document.getElementById("e_start").value,
+                original_applies_start: document.getElementById("e_original_start").value,
+                applies_end: document.getElementById("e_end").value,
+                status: document.getElementById("e_status").value,
+                notes_id: document.getElementById("e_notes").value,
+                amend_by_user: document.getElementById("e_user").value
+            };
+
+            if (!payload.item_id || !payload.price || !payload.applies_start) {
+                showAlert("Item ID, Price, and Applies Start Date are required to update.", false);
+                return;
+            }
+            if (payload.mode === 'customer' && !payload.customer_code) {
+                showAlert("Customer Code is required for Customer mode.", false);
+                return;
+            }
+
+            try {
+                const res = await fetch("/api/execute_update", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload)
+                });
+                const result = await res.json();
+                showAlert(result.message, result.success);
+                if (result.success) inspectRecord(payload.mode, payload.customer_code, payload.item_id, payload.facility_id, payload.org_id);
+            } catch (err) {
+                showAlert("Error executing update.", false);
+            }
+        }
+
+        let insertOpenPrices = [];
+        let priceChainRequestId = 0;
+
+        function hidePriceChain() {
+            priceChainRequestId++;
+            insertOpenPrices = [];
+            document.getElementById("i_chain_container").style.display = "none";
+            document.getElementById("i_price_chain").checked = false;
+            document.getElementById("i_chain_info").textContent = "";
+            document.getElementById("i_chain_warning").textContent = "";
+        }
+
+        // Show the "Price chain" option when the Item ID already has a price without Applies End
+        async function checkPriceChain() {
+            hidePriceChain();
+            const requestId = priceChainRequestId;
+            const mode = document.getElementById("globalMode").value;
+            const customer = document.getElementById("i_customer").value;
+            const item_id = document.getElementById("i_item").value;
+            if (!item_id || (mode === 'customer' && !customer)) return;
+
+            const params = new URLSearchParams({
+                mode, customer_code: customer, item_id,
+                facility_id: document.getElementById("i_facility").value,
+                org_id: document.getElementById("i_org").value
+            });
+            try {
+                const res = await fetch(`/api/fetch?${params}`);
+                const result = await res.json();
+                if (requestId !== priceChainRequestId) return; // inputs changed meanwhile
+                const openPrices = result.success ? result.data.filter(r => !r.applies_end) : [];
+                if (openPrices.length === 0) return;
+
+                insertOpenPrices = openPrices;
+                const list = openPrices.map(r => `Start ${r.applies_start || '-'} / Price ${r.price}`).join(" | ");
+                document.getElementById("i_chain_info").textContent =
+                    `Previous price without Applies End: ${list}. If checked, its Applies End is set to the new Applies Start automatically.`;
+                document.getElementById("i_chain_container").style.display = "block";
+                validatePriceChain();
+            } catch (err) {
+                console.error("Price chain check failed", err);
+            }
+        }
+
+        function priceChainError() {
+            if (!document.getElementById("i_price_chain").checked) return "";
+            const start = document.getElementById("i_start").value;
+            if (!start) return "Price chain: Applies Start is required.";
+            const blocking = insertOpenPrices.filter(r => r.applies_start && r.applies_start >= start);
+            if (blocking.length) {
+                return `Price chain: new Applies Start must be after ${blocking.map(r => r.applies_start).join(", ")}.`;
+            }
+            return "";
+        }
+
+        function validatePriceChain() {
+            document.getElementById("i_chain_warning").textContent = priceChainError();
+        }
+
+        async function submitInsert() {
+            const payload = {
+                mode: document.getElementById("globalMode").value,
+                customer_code: document.getElementById("i_customer").value,
+                price_list_id: document.getElementById("i_price_list").value,
+                item_id: document.getElementById("i_item").value,
+                facility_id: document.getElementById("i_facility").value,
+                org_id: document.getElementById("i_org").value,
+                price: document.getElementById("i_price").value,
+                applies_start: document.getElementById("i_start").value,
+                applies_end: document.getElementById("i_end").value,
+                status: document.getElementById("i_status").value,
+                notes_id: document.getElementById("i_notes").value,
+                amend_by_user: document.getElementById("i_user").value,
+                price_chain: document.getElementById("i_chain_container").style.display !== "none"
+                    && document.getElementById("i_price_chain").checked
+            };
+
+            if (!payload.item_id || !payload.price || !payload.applies_start) {
+                showAlert("Item ID, Price, and Applies Start Date are required to insert.", false);
+                return;
+            }
+            const chainError = payload.price_chain ? priceChainError() : "";
+            if (chainError) {
+                showAlert(chainError, false);
+                return;
+            }
+            if (payload.mode === 'customer' && !payload.customer_code) {
+                showAlert("Customer Code is required for Customer mode.", false);
+                return;
+            }
+
+            try {
+                const res = await fetch("/api/execute_insert", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload)
+                });
+                const result = await res.json();
+                showAlert(result.message, result.success);
+                if (result.success) {
+                    inspectRecord(payload.mode, payload.customer_code, payload.item_id, payload.facility_id, payload.org_id);
+                    checkPriceChain();
+                }
+            } catch (err) {
+                showAlert("Error executing insert.", false);
+            }
+        }
+
+        async function handleTransaction(url) {
+            const actionName = url.includes('commit') ? 'Commit' : 'Rollback';
+            if (!confirm(`Are you sure you want to ${actionName}?`)) {
+                return;
+            }
+            try {
+                const res = await fetch(url, { method: "POST" });
+                const result = await res.json();
+                showAlert(result.message, result.success);
+                inspectCurrent();
+                fetchPendingChanges();
+            } catch (err) {
+                showAlert("Failed to process transaction command.", false);
+            }
+            if (url.includes("commit") || url.includes("rollback")) {
+                clearForm('all');
+            }
+        }
+
+        async function inspectRecord(mode, customer_code, item_id, facility, org) {
+            try {
+                const res = await fetch(`/api/fetch?mode=${mode}&customer_code=${customer_code}&item_id=${item_id}&facility_id=${facility}&org_id=${org}`);
+                const result = await res.json();
+                if (result.success) {
+                    result.data.forEach(d => {
+                        if (!d.mode_type) d.mode_type = mode.toUpperCase();
+                        if (d.mode_type === 'CASH') d.customer_code = '-';
+                    });
+                    inspectorDataList = result.data;
+                    renderInspectorTable();
+                } else {
+                    inspectorDataList = [];
+                    document.getElementById("previewTableBody").innerHTML = `<tr><td colspan="17" class="text-danger">${result.message}</td></tr>`;
+                }
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        function inspectCurrent() {
+            const activeTab = document.querySelector(".nav-link.active").id;
+            if (activeTab === "pending-tab") {
+                return; // Live Preview not used for Pending tab
+            }
+
+            let item_id, facility, org, mode, customer;
+            if (activeTab === "edit-tab") {
+                mode = document.getElementById("globalMode").value;
+                customer = document.getElementById("e_customer").value;
+                item_id = document.getElementById("e_item").value;
+                facility = document.getElementById("e_facility").value;
+                org = document.getElementById("e_org").value;
+            } else if (activeTab === "query-tab") {
+                if (hasQueryCriteria()) {
+                    submitQuery();
+                    return;
+                }
+                mode = document.getElementById("q_query_mode").value;
+                if (mode === 'both') mode = 'cash'; // Fallback for inspector
+                customer = document.getElementById("q_customer").value;
+                item_id = document.getElementById("q_item").value;
+                facility = document.getElementById("q_facility").value;
+                org = document.getElementById("q_org").value;
+            } else {
+                mode = document.getElementById("globalMode").value;
+                customer = document.getElementById("i_customer").value;
+                item_id = document.getElementById("i_item").value;
+                facility = document.getElementById("i_facility").value;
+                org = document.getElementById("i_org").value;
+            }
+
+            if (item_id) {
+                inspectRecord(mode, customer, item_id, facility, org);
+            } else {
+                document.getElementById("previewTableBody").innerHTML = `<tr><td colspan="17" class="text-muted">No query executed yet.</td></tr>`;
+            }
+        }
+
+        async function fetchPendingChanges() {
+            const tbody = document.getElementById("pendingTableBody");
+            tbody.innerHTML = `<tr><td colspan="13" class="text-muted">Loading...</td></tr>`;
+
+            try {
+                const res = await fetch('/api/pending');
+                const result = await res.json();
+
+                if (result.success && result.data.length > 0) {
+                    let html = "";
+                    result.data.forEach(change => {
+                        if (change.type === 'update') {
+                            html += generateUpdateDiffHTML(change.mode, change.before, change.after);
+                        } else if (change.type === 'insert') {
+                            html += generatePendingRowHTML(change.mode, change.after, "NEW (INSERT)", "table-success border-bottom border-dark");
+                        }
+                    });
+                    tbody.innerHTML = html;
+                } else {
+                    tbody.innerHTML = `<tr><td colspan="13" class="text-muted">No pending changes.</td></tr>`;
+                }
+            } catch (err) {
+                tbody.innerHTML = `<tr><td colspan="13" class="text-danger">Error loading pending changes.</td></tr>`;
+            }
+        }
+
+        function generateUpdateDiffHTML(mode, before, after) {
+            if (!before || !after) return "";
+
+            const getCellHTML = (valBefore, valAfter, isAfterRow) => {
+                const strBefore = String(valBefore || '-').trim();
+                const strAfter = String(valAfter || '-').trim();
+                const isChanged = strBefore !== strAfter;
+
+                if (isChanged && isAfterRow) {
+                    return `<td class="text-danger fw-bold">${strAfter}</td>`;
+                } else if (isChanged && !isAfterRow) {
+                    return `<td class="text-danger text-decoration-line-through">${strBefore}</td>`;
+                }
+                return `<td>${isAfterRow ? strAfter : strBefore}</td>`;
+            };
+
+            const dispMode = (mode || '').toUpperCase();
+
+            let html = `<tr class="table-light text-muted">
+            <td><span class="badge bg-secondary">BEFORE</span></td>
+            <td><strong>${dispMode}</strong></td>
+            <td>${before.customer_code || '-'}</td>
+            <td><strong>${before.item_id}</strong></td>
+            <td>${before.facility_id}</td>
+            <td>${before.org_id}</td>
+            ${getCellHTML(before.price_list_id, after.price_list_id, false)}
+            ${getCellHTML(before.price, after.price, false)}
+            ${getCellHTML(before.applies_start, after.applies_start, false)}
+            ${getCellHTML(before.applies_end, after.applies_end, false)}
+            ${getCellHTML(before.status, after.status, false)}
+            ${getCellHTML(before.notes_id, after.notes_id, false)}
+            ${getCellHTML(before.amend_by_user, after.amend_by_user, false)}
+        </tr>`;
+
+            html += `<tr class="table-warning border-bottom border-dark">
+            <td><span class="badge bg-secondary">AFTER</span></td>
+            <td><strong>${dispMode}</strong></td>
+            <td>${after.customer_code || '-'}</td>
+            <td><strong>${after.item_id}</strong></td>
+            <td>${after.facility_id}</td>
+            <td>${after.org_id}</td>
+            ${getCellHTML(before.price_list_id, after.price_list_id, true)}
+            ${getCellHTML(before.price, after.price, true)}
+            ${getCellHTML(before.applies_start, after.applies_start, true)}
+            ${getCellHTML(before.applies_end, after.applies_end, true)}
+            ${getCellHTML(before.status, after.status, true)}
+            ${getCellHTML(before.notes_id, after.notes_id, true)}
+            ${getCellHTML(before.amend_by_user, after.amend_by_user, true)}
+        </tr>`;
+
+            return html;
+        }
+
+        function generatePendingRowHTML(mode, data, label, rowClass) {
+            if (!data) return "";
+            const dispMode = (mode || '').toUpperCase();
+            return `
+            <tr class="${rowClass}">
+                <td><span class="badge bg-secondary">${label}</span></td>
+                <td><strong>${dispMode}</strong></td>
+                <td>${data.customer_code || '-'}</td>
+                <td><strong>${data.item_id}</strong></td>
+                <td>${data.facility_id}</td>
+                <td>${data.org_id}</td>
+                <td>${data.price_list_id || '-'}</td>
+                <td>${data.price}</td>
+                <td>${data.applies_start || '-'}</td>
+                <td>${data.applies_end || '-'}</td>
+                <td>${data.status}</td>
+                <td>${data.notes_id || '-'}</td>
+                <td>${data.amend_by_user || '-'}</td>
+            </tr>
+        `;
+        }
+
+        let inspectorDataList = [];
+        let inspectorSearchQuery = "";
+        let inspectorColFilters = {};
+
+        const INSPECTOR_COLUMNS = [
+            ["mode_type", "Mode"], ["customer_code", "Customer Code"], ["item_id", "Item ID"],
+            ["product_code", "Product Code"], ["legacy_code", "Legacy Code"],
+            ["description_en", "Description (EN)"], ["description_ar", "Description (AR)"],
+            ["facility_id", "Facility"], ["org_id", "Organization"], ["price_list_id", "Price List ID"],
+            ["price", "Price"], ["applies_start", "Start Date"], ["applies_end", "End Date"],
+            ["status", "Status"], ["notes_id", "Notes ID"], ["amend_by_user", "Amend User"]
+        ];
+        const INSPECTOR_COLUMN_LABELS = Object.fromEntries(INSPECTOR_COLUMNS);
+        const DEFAULT_INSPECTOR_SORT = ["product_code", "item_id", "mode_type", "customer_code", "applies_end"]
+            .map(col => ({ col, asc: true }));
+        const SORT_STORAGE_KEY = "inspectorSortKeys";
+
+        let inspectorSortKeys = loadInspectorSort();
+
+        function loadInspectorSort() {
+            try {
+                const saved = JSON.parse(localStorage.getItem(SORT_STORAGE_KEY));
+                if (Array.isArray(saved) && saved.every(k => INSPECTOR_COLUMN_LABELS[k.col])) {
+                    return saved.map(k => ({ col: k.col, asc: !!k.asc }));
+                }
+            } catch (err) { /* storage unavailable: use default */ }
+            return DEFAULT_INSPECTOR_SORT.map(k => ({ ...k }));
+        }
+
+        function saveInspectorSort() {
+            try { localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify(inspectorSortKeys)); } catch (err) { }
+        }
+
+        // Empty cells are shown as '-' in the table
+        function isEmptyCell(value) {
+            if (value === null || value === undefined) return true;
+            const str = String(value).trim();
+            return str === "" || str === "-";
+        }
+
+        // Column filter syntax: "-" or "empty" = empty cells, "!-" or "!empty" = non-empty, "a|b" = either
+        function matchesColumnFilter(value, filter) {
+            const terms = filter.split("|").map(t => t.trim()).filter(t => t !== "");
+            if (terms.length === 0) return true;
+            return terms.some(term => {
+                if (term === "-" || term === "empty") return isEmptyCell(value);
+                if (term === "!-" || term === "!empty") return !isEmptyCell(value);
+                return String(value ?? "").toLowerCase().includes(term);
+            });
+        }
+
+        // Empty values sort as the largest value (last when ascending)
+        function compareCells(a, b) {
+            const emptyA = isEmptyCell(a), emptyB = isEmptyCell(b);
+            if (emptyA || emptyB) return emptyA === emptyB ? 0 : (emptyA ? 1 : -1);
+            const numA = Number(a), numB = Number(b);
+            if (!isNaN(numA) && !isNaN(numB)) return numA - numB;
+            return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+        }
+
+        function getInspectorRows() {
+            document.querySelectorAll(".col-filter").forEach(input => {
+                inspectorColFilters[input.getAttribute("data-col")] = input.value.toLowerCase().trim();
+            });
+
+            const rows = inspectorDataList.filter(row => {
+                for (const col in inspectorColFilters) {
+                    const q = inspectorColFilters[col];
+                    if (q && !matchesColumnFilter(row[col], q)) return false;
+                }
+                return true;
+            });
+
+            rows.sort((a, b) => {
+                for (const { col, asc } of inspectorSortKeys) {
+                    const result = compareCells(a[col], b[col]);
+                    if (result !== 0) return asc ? result : -result;
+                }
+                return 0;
+            });
+            return rows;
+        }
+
+        function renderInspectorTable() {
+            renderSortEditor();
+            const tbody = document.getElementById("previewTableBody");
+            if (!inspectorDataList || inspectorDataList.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="17" class="text-muted">No query executed yet.</td></tr>`;
+                return;
+            }
+
+            const filtered = getInspectorRows();
+
+            // Render HTML
+            if (filtered.length === 0) {
+                tbody.innerHTML = `<tr><td colspan="17" class="text-muted">No matches found for search.</td></tr>`;
+                return;
+            }
+
+            let html = "";
+            filtered.forEach(data1 => {
+                const rowIndex = inspectorDataList.indexOf(data1);
+                const noPrice = data1.mode_type === 'NONE';
+                const descEn = escapeHTML(data1.description_en);
+                const descAr = escapeHTML(data1.description_ar);
+                const actionBtn = noPrice
+                    ? `<button type="button" class="btn btn-sm btn-success py-0 px-2" title="No price yet - open in Insert" onclick="openQueryRow(${rowIndex})">Add</button>`
+                    : `<button type="button" class="btn btn-sm btn-primary py-0 px-2" title="Open this record in Edit" onclick="openQueryRow(${rowIndex})">Edit</button>`;
+                html += `
+                <tr class="${noPrice ? 'table-secondary' : 'table-info'}">
+                    <td>${actionBtn}</td>
+                    <td><strong>${data1.mode_type || '-'}</strong></td>
+                    <td>${data1.customer_code || '-'}</td>
+                    <td><strong>${data1.item_id}</strong></td>
+                    <td>${escapeHTML(data1.product_code) || '-'}</td>
+                    <td>${escapeHTML(data1.legacy_code) || '-'}</td>
+                    <td class="text-start desc-cell" title="${descEn}">${descEn || '-'}</td>
+                    <td class="text-end desc-cell" dir="rtl" title="${descAr}">${descAr || '-'}</td>
+                    <td>${data1.facility_id}</td>
+                    <td>${data1.org_id}</td>
+                    <td>${data1.price_list_id || '-'}</td>
+                    <td>${data1.price ?? '-'}</td>
+                    <td>${data1.applies_start || '-'}</td>
+                    <td>${data1.applies_end || '-'}</td>
+                    <td>${data1.status || '-'}</td>
+                    <td>${data1.notes_id || '-'}</td>
+                    <td>${data1.amend_by_user || '-'}</td>
+                </tr>
+            `;
+            });
+            tbody.innerHTML = html;
+        }
+
+        function escapeHTML(value) {
+            if (value === null || value === undefined) return "";
+            return String(value).replace(/[&<>"']/g, ch => ({
+                "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+            })[ch]);
+        }
+
+        function renderSortEditor() {
+            const chips = document.getElementById("sortChips");
+            chips.innerHTML = inspectorSortKeys.map((key, i) => `
+                <span class="badge text-bg-light border d-inline-flex align-items-center gap-1 fw-normal">
+                    <span class="text-secondary">${i + 1}.</span> ${INSPECTOR_COLUMN_LABELS[key.col]}
+                    <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" title="Toggle direction"
+                        onclick="toggleSortKey(${i})">${key.asc ? "▲" : "▼"}</button>
+                    ${i > 0 ? `<button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" title="Move earlier"
+                        onclick="moveSortKey(${i}, -1)">◀</button>` : ""}
+                    ${i < inspectorSortKeys.length - 1 ? `<button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" title="Move later"
+                        onclick="moveSortKey(${i}, 1)">▶</button>` : ""}
+                    <button type="button" class="btn btn-link btn-sm p-0 text-danger text-decoration-none" title="Remove"
+                        onclick="removeSortKey(${i})">✕</button>
+                </span>`).join("") || `<span class="text-muted">none</span>`;
+
+            const used = new Set(inspectorSortKeys.map(k => k.col));
+            document.getElementById("sortAddSelect").innerHTML = `<option value="">+ Add column...</option>` +
+                INSPECTOR_COLUMNS.filter(([col]) => !used.has(col))
+                    .map(([col, label]) => `<option value="${col}">${label}</option>`).join("");
+
+            // Header indicators: direction + priority
+            document.querySelectorAll("[id^='sort_']").forEach(el => el.innerHTML = "");
+            inspectorSortKeys.forEach((key, i) => {
+                const ind = document.getElementById(`sort_${key.col}`);
+                if (ind) ind.innerHTML = `${key.asc ? "▲" : "▼"}<sup>${i + 1}</sup>`;
+            });
+        }
+
+        function applyInspectorSort() {
+            saveInspectorSort();
+            renderInspectorTable();
+        }
+
+        function toggleSortKey(i) {
+            inspectorSortKeys[i].asc = !inspectorSortKeys[i].asc;
+            applyInspectorSort();
+        }
+
+        function moveSortKey(i, step) {
+            const [key] = inspectorSortKeys.splice(i, 1);
+            inspectorSortKeys.splice(i + step, 0, key);
+            applyInspectorSort();
+        }
+
+        function removeSortKey(i) {
+            inspectorSortKeys.splice(i, 1);
+            applyInspectorSort();
+        }
+
+        function addSortKey(col) {
+            if (!col) return;
+            inspectorSortKeys.push({ col, asc: true });
+            applyInspectorSort();
+        }
+
+        function resetInspectorSort() {
+            inspectorSortKeys = DEFAULT_INSPECTOR_SORT.map(k => ({ ...k }));
+            applyInspectorSort();
+        }
+
+        // Header click: make the column the first sort key (or flip it if it already is)
+        function sortInspector(col) {
+            if (Date.now() - lastColumnResizeEnd < 300) return; // the click that ends a column resize
+            if (inspectorSortKeys.length && inspectorSortKeys[0].col === col) {
+                inspectorSortKeys[0].asc = !inspectorSortKeys[0].asc;
+            } else {
+                inspectorSortKeys = inspectorSortKeys.filter(k => k.col !== col);
+                inspectorSortKeys.unshift({ col, asc: true });
+            }
+            applyInspectorSort();
+        }
+
+        function exportInspectorCSV() {
+            if (!inspectorDataList || inspectorDataList.length === 0) {
+                showAlert("No data to export.", false);
+                return;
+            }
+
+            const visibleColumns = INSPECTOR_COLUMNS.filter(([col]) => !hiddenInspectorColumns.has(col));
+            const headers = visibleColumns.map(([, label]) => label);
+            const keys = visibleColumns.map(([col]) => col);
+
+            let csvContent = "\uFEFF"; // BOM for Arabic Excel Support
+            csvContent += headers.join(",") + "\n";
+
+            getInspectorRows().forEach(row => {
+                let rowArray = keys.map(k => {
+                    let val = String(row[k] ?? '');
+                    // Escape quotes
+                    val = val.replace(/"/g, '""');
+                    return `"${val}"`;
+                });
+                csvContent += rowArray.join(",") + "\n";
+            });
+
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.setAttribute("href", url);
+            link.setAttribute("download", "inspector_export.csv");
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        // Column visibility: table column 1 is Action, INSPECTOR_COLUMNS[i] is table column i + 2
+        const HIDDEN_COLUMNS_STORAGE_KEY = "inspectorHiddenColumns";
+        let hiddenInspectorColumns = loadHiddenInspectorColumns();
+
+        function loadHiddenInspectorColumns() {
+            try {
+                const saved = JSON.parse(localStorage.getItem(HIDDEN_COLUMNS_STORAGE_KEY));
+                if (Array.isArray(saved)) return new Set(saved.filter(col => INSPECTOR_COLUMN_LABELS[col]));
+            } catch (err) { /* storage unavailable: show all */ }
+            return new Set();
+        }
+
+        function applyInspectorColumnVisibility() {
+            let style = document.getElementById("inspectorHiddenColumnsStyle");
+            if (!style) {
+                style = document.createElement("style");
+                style.id = "inspectorHiddenColumnsStyle";
+                document.head.appendChild(style);
+            }
+            style.textContent = INSPECTOR_COLUMNS
+                .map(([col], i) => hiddenInspectorColumns.has(col)
+                    ? `#inspectorTable tr > :nth-child(${i + 2}):not([colspan]) { display: none; }` : "")
+                .join("\n");
+
+            document.getElementById("columnsMenuList").innerHTML = INSPECTOR_COLUMNS.map(([col, label]) => `
+                <div class="form-check">
+                    <input class="form-check-input" type="checkbox" id="colToggle_${col}"
+                        ${hiddenInspectorColumns.has(col) ? "" : "checked"} onchange="toggleInspectorColumn('${col}', this.checked)">
+                    <label class="form-check-label" for="colToggle_${col}">${label}</label>
+                </div>`).join("");
+
+            const hiddenCount = hiddenInspectorColumns.size;
+            document.getElementById("columnsMenuButton").textContent = hiddenCount ? `Columns (${hiddenCount} hidden)` : "Columns";
+            try { localStorage.setItem(HIDDEN_COLUMNS_STORAGE_KEY, JSON.stringify([...hiddenInspectorColumns])); } catch (err) { }
+            applyInspectorColumnWidths();
+        }
+
+        function toggleInspectorColumn(col, visible) {
+            if (visible) {
+                hiddenInspectorColumns.delete(col);
+            } else {
+                hiddenInspectorColumns.add(col);
+                // Don't keep filtering on a column the user can no longer see
+                const filter = document.querySelector(`.col-filter[data-col="${col}"]`);
+                if (filter && filter.value) {
+                    filter.value = "";
+                    renderInspectorTable();
+                }
+            }
+            applyInspectorColumnVisibility();
+        }
+
+        function showAllInspectorColumns() {
+            hiddenInspectorColumns.clear();
+            applyInspectorColumnVisibility();
+        }
+
+        // Column widths: until the user resizes, the table sizes columns to their content.
+        // After the first resize it switches to fixed widths (px per column, saved in the browser).
+        const COLUMN_WIDTHS_STORAGE_KEY = "inspectorColumnWidths";
+        const RESIZE_COLUMN_KEYS = ["action", ...INSPECTOR_COLUMNS.map(([col]) => col)];
+        const MIN_COLUMN_WIDTH = 40;
+        const DEFAULT_COLUMN_WIDTH = 90;
+        let inspectorColumnWidths = loadInspectorColumnWidths();
+        let lastColumnResizeEnd = 0;
+
+        function loadInspectorColumnWidths() {
+            try {
+                const saved = JSON.parse(localStorage.getItem(COLUMN_WIDTHS_STORAGE_KEY));
+                if (saved && typeof saved === "object") return saved;
+            } catch (err) { /* storage unavailable: content widths */ }
+            return {};
+        }
+
+        function saveInspectorColumnWidths() {
+            try { localStorage.setItem(COLUMN_WIDTHS_STORAGE_KEY, JSON.stringify(inspectorColumnWidths)); } catch (err) { }
+        }
+
+        function inspectorHeaderCells() {
+            return [...document.querySelectorAll("#inspectorTable thead tr:first-child th")];
+        }
+
+        function isInspectorColumnVisible(key) {
+            return !hiddenInspectorColumns.has(key);
+        }
+
+        function applyInspectorColumnWidths() {
+            const table = document.getElementById("inspectorTable");
+            const cells = inspectorHeaderCells();
+            if (Object.keys(inspectorColumnWidths).length === 0) {
+                table.classList.remove("resized");
+                table.style.width = "";
+                cells.forEach(th => th.style.width = "");
+                return;
+            }
+            table.classList.add("resized");
+            let total = 0;
+            cells.forEach((th, i) => {
+                const key = RESIZE_COLUMN_KEYS[i];
+                if (!isInspectorColumnVisible(key)) {
+                    th.style.width = "";
+                    return;
+                }
+                const width = inspectorColumnWidths[key] || DEFAULT_COLUMN_WIDTH;
+                th.style.width = `${width}px`;
+                total += width;
+            });
+            table.style.width = `${total}px`;
+        }
+
+        // Switch to fixed widths, starting from the widths currently on screen
+        function freezeInspectorColumnWidths() {
+            if (document.getElementById("inspectorTable").classList.contains("resized")) return;
+            inspectorHeaderCells().forEach((th, i) => {
+                const key = RESIZE_COLUMN_KEYS[i];
+                if (isInspectorColumnVisible(key)) {
+                    inspectorColumnWidths[key] = Math.round(th.getBoundingClientRect().width);
+                }
+            });
+            applyInspectorColumnWidths();
+        }
+
+        function startColumnResize(event, index) {
+            event.preventDefault();
+            event.stopPropagation();
+            freezeInspectorColumnWidths();
+
+            const key = RESIZE_COLUMN_KEYS[index];
+            const handle = event.currentTarget;
+            const startX = event.clientX;
+            const startWidth = inspectorColumnWidths[key] || DEFAULT_COLUMN_WIDTH;
+            handle.classList.add("active");
+            document.body.classList.add("col-resizing");
+
+            const onMove = e => {
+                inspectorColumnWidths[key] = Math.max(MIN_COLUMN_WIDTH, Math.round(startWidth + e.clientX - startX));
+                applyInspectorColumnWidths();
+            };
+            const onUp = () => {
+                document.removeEventListener("pointermove", onMove);
+                document.removeEventListener("pointerup", onUp);
+                handle.classList.remove("active");
+                document.body.classList.remove("col-resizing");
+                lastColumnResizeEnd = Date.now();
+                saveInspectorColumnWidths();
+            };
+            document.addEventListener("pointermove", onMove);
+            document.addEventListener("pointerup", onUp);
+        }
+
+        // Double-click a column edge: fit the column to its widest cell
+        function autoFitInspectorColumn(event, index) {
+            event.preventDefault();
+            event.stopPropagation();
+            freezeInspectorColumnWidths();
+            let widest = MIN_COLUMN_WIDTH;
+            document.querySelectorAll(`#inspectorTable tbody tr > :nth-child(${index + 1}):not([colspan])`)
+                .forEach(cell => widest = Math.max(widest, cell.scrollWidth + 2));
+            inspectorColumnWidths[RESIZE_COLUMN_KEYS[index]] = widest;
+            lastColumnResizeEnd = Date.now();
+            applyInspectorColumnWidths();
+            saveInspectorColumnWidths();
+        }
+
+        function resetInspectorColumnWidths() {
+            inspectorColumnWidths = {};
+            saveInspectorColumnWidths();
+            applyInspectorColumnWidths();
+        }
+
+        function addInspectorColumnResizers() {
+            inspectorHeaderCells().forEach((th, i) => {
+                const handle = document.createElement("span");
+                handle.className = "col-resizer";
+                handle.title = "Drag to resize, double-click to fit";
+                handle.addEventListener("pointerdown", e => startColumnResize(e, i));
+                handle.addEventListener("dblclick", e => autoFitInspectorColumn(e, i));
+                handle.addEventListener("click", e => e.stopPropagation());
+                th.appendChild(handle);
+            });
+        }
+
+        document.addEventListener("DOMContentLoaded", () => {
+            renderSortEditor();
+            addInspectorColumnResizers();
+            applyInspectorColumnVisibility();
+        });
+    </script>
+</body>
+
+</html>

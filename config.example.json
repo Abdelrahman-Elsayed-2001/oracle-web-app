@@ -1,0 +1,5 @@
+{
+  "user": "DB_USER",
+  "password": "DB_PASSWORD",
+  "dsn": "db.example.com:1521/ORCL"
+}
